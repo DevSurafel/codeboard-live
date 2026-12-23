@@ -81,8 +81,8 @@ flowchart LR
 ### Install
 
 ```bash
-git clone https://github.com/DevSurafel/CODE-TOGETHER.git
-cd CODE-TOGETHER
+git clone https://github.com/DevSurafel/codeboard-live.git
+cd codeboard-live
 npm install
 cp .env.example .env   # then fill in RAPIDAPI_KEY
 ```
