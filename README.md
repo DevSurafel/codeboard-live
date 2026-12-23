@@ -2,7 +2,7 @@
 
 <img src="src/images/bglogo.png" alt="CodeTogether logo" width="320" />
 
-# CodeTogether
+# CodeBoard Live
 
 **A real-time collaborative code editor for teaching and pair programming: share a room, write code together, run it, and ask doubts without leaving the page.**
 
