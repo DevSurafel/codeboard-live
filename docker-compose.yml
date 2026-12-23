@@ -1,6 +1,12 @@
-version: '3'
 services:
-  server:
+  app:
     build: .
     ports:
-      - 8000:8000
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:8000}
+      - RAPIDAPI_KEY=${RAPIDAPI_KEY:-}
+      - JUDGE0_HOST=${JUDGE0_HOST:-judge0-ce.p.rapidapi.com}
+      - JUDGE0_URL=${JUDGE0_URL:-}
+    restart: unless-stopped

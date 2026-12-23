@@ -1,35 +1,24 @@
-# Stage 1: Build
-FROM node:18-alpine AS builder
-
-# Set working directory
+# Stage 1: install dependencies and build the React client
+FROM node:20-alpine AS builder
 WORKDIR /app
-
-# Copy package.json for dependency installation
-COPY package.json ./
-
-# Install dependencies (no npm version override)
-RUN npm install --legacy-peer-deps --no-audit --no-fund
-
-# Copy all other files
+COPY package.json package-lock.json .npmrc ./
+RUN npm ci --no-audit --no-fund
 COPY . .
+# Optional: only set when the UI talks to a backend on another origin
+ARG REACT_APP_BACKEND_URL=
+ENV REACT_APP_BACKEND_URL=$REACT_APP_BACKEND_URL
+RUN npm run build && npm prune --omit=dev
 
-# Build the app
-RUN npm run build
-
-# Stage 2: Serve
-FROM node:18-alpine
-
-# Set working directory
+# Stage 2: one Node process serves the build, Socket.IO and /api/run
+FROM node:20-alpine
 WORKDIR /app
-
-# Install serve globally
-RUN npm install -g serve@14.2.1
-
-# Copy built files from builder stage
+ENV NODE_ENV=production
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/build ./build
-
-# Expose the port (optional, for documentation; Render overrides this)
-EXPOSE 10000
-
-# Use PORT environment variable with a fallback to 10000
-CMD ["sh", "-c", "serve -s build -l ${PORT:-10000}"]
+COPY package.json server.js ./
+COPY server ./server
+COPY src/Action.js src/languages.js ./src/
+USER node
+EXPOSE 8000
+ENV PORT=8000
+CMD ["node", "server.js"]
