@@ -1,30 +1,32 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 
-function Terminal({ output, terminal, setEditorOpen, setInput, input, runCode, isWaitingForInput }) {
-  const handleKeyPress = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault(); // Prevent default behavior (e.g., new line in textarea)
-      runCode(); // Trigger the runCode function
+function Terminal({ output, isRunning, setEditorOpen, setInput, input, runCode }) {
+  // Ctrl/Cmd + Enter inside the input box runs the code again.
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      runCode();
     }
   };
 
   return (
     <div>
-      <button className="terminalCross" onClick={() => setEditorOpen(false)}>
+      <button className="terminalCross" onClick={() => setEditorOpen(false)} aria-label="Close terminal">
         x
       </button>
-      <h3>Input</h3>
+      <h3>Input (stdin)</h3>
       <textarea
         className="terminalOutput"
         cols="30"
-        rows="10"
+        rows="6"
         value={input}
+        placeholder="Program input. Ctrl+Enter to run"
         onChange={(e) => setInput(e.target.value)}
-        onKeyPress={isWaitingForInput ? handleKeyPress : null} // Listen for Enter key press only when waiting for input
+        onKeyDown={handleKeyDown}
       ></textarea>
       <hr />
       <h3>Output</h3>
-      <textarea value={output} readOnly className="terminalOutput"></textarea>
+      <textarea value={isRunning ? 'Running...' : output} readOnly className="terminalOutput"></textarea>
     </div>
   );
 }

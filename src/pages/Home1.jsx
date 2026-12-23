@@ -96,13 +96,15 @@ const Home1 = () => {
     };
 
     const joinRoom = () => {
-        if (!id || !username) {
-            toast.error('Not valid inputs, try again!');
+        const roomId = id.trim();
+        const name = username.trim();
+        if (!roomId || !name) {
+            toast.error('Room ID and username are required');
             return;
         }
-        navigate(`/editor/${id}`, {
+        navigate(`/editor/${encodeURIComponent(roomId)}`, {
             state: {
-                username,
+                username: name,
             },
         });
         toast.success('Successfully entered room');
@@ -142,6 +144,7 @@ const Home1 = () => {
                     <input
                         type="text"
                         placeholder="Room ID"
+                        maxLength={100}
                         className={`inputBox ${darkMode ? 'dark-mode' : 'light-mode'}`}
                         value={id}
                         onChange={(e) => setId(e.target.value)}
@@ -154,7 +157,9 @@ const Home1 = () => {
                     <input
                         type="text"
                         placeholder="Username"
+                        maxLength={32}
                         className={`inputBox ${darkMode ? 'dark-mode' : 'light-mode'}`}
+                        value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         onKeyUp={handleInputEnter}
                         style={{

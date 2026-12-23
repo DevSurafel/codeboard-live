@@ -1,132 +1,145 @@
-import React, { useEffect, useRef, useState } from 'react';
-import ACTIONS from '../Action';
-import Client from '../components/Client';
-import Editor from '../components/Editor';
-import { initSocket } from '../Socket';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import axios from 'axios';
+import { AiOutlineMenu } from 'react-icons/ai';
+import ACTIONS from '../Action';
+import { LANGUAGES, DEFAULT_LANGUAGE } from '../languages';
+import { BACKEND_URL, disconnectSocket, initSocket } from '../Socket';
+import Client from '../components/Client';
+import Editor from '../components/Editor';
+import Terminal from '../components/Terminal';
 import DoubtSection from '../components/DoubtSection';
 import bglogo from '../images/bglogo.png';
-import { AiOutlineMenu } from 'react-icons/ai';
-import axios from 'axios';
-import Terminal from '../components/Terminal';
+
+// Formats a /api/run response for the output panel.
+export const formatRunResult = (result) => {
+  const parts = [];
+  if (result.compileOutput) parts.push(`Compiler output:\n${result.compileOutput}`);
+  if (result.stdout) parts.push(result.stdout);
+  if (result.stderr) parts.push(`stderr:\n${result.stderr}`);
+  if (result.message) parts.push(result.message);
+  if (!parts.length) parts.push('(no output)');
+  const meta = [result.status, result.time && `${result.time}s`, result.memory && `${result.memory} KB`]
+    .filter(Boolean)
+    .join(' | ');
+  return `${parts.join('\n')}\n\n[${meta}]`;
+};
 
 function EditorPage() {
   const socketRef = useRef(null);
-  const editorRef = useRef(null);
   const navigate = useNavigate();
   const location = useLocation();
   const { id: roomId } = useParams();
-  
+  const username = location.state?.username;
+
   const [isChatShown, setChatShown] = useState(false);
   const [menuOpen, setMenuOpen] = useState(true);
   const [doubt, setDoubt] = useState('');
   const [allDoubts, setAllDoubts] = useState({});
-  const [liveCode, setLiveCode] = useState('');
+  const [code, setCode] = useState('');
   const [clients, setClients] = useState([]);
-  const [access, setAccess] = useState(false);
-  const [terminal, setTerminal] = useState(false);
+  const [hostId, setHostId] = useState(null);
+  const [mySocketId, setMySocketId] = useState(null);
+  const [locked, setLocked] = useState(false);
+  const [language, setLanguage] = useState(DEFAULT_LANGUAGE);
   const [output, setOutput] = useState('');
+  const [isRunning, setIsRunning] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [input, setInput] = useState('');
-  const [langCode, setLangCode] = useState('52');
-  const [isWaitingForInput, setIsWaitingForInput] = useState(false);
+
+  const isHost = Boolean(mySocketId) && mySocketId === hostId;
+  const readOnly = locked && !isHost;
 
   useEffect(() => {
-    console.log('EditorPage useEffect triggered');
-    console.log('Location state:', JSON.stringify(location.state));
-    console.log('Room ID:', roomId);
+    if (!username) return undefined;
+    let cancelled = false;
+
+    const applyRoomState = (state) => {
+      if (!state) return;
+      setCode(state.code || '');
+      setLanguage(state.language || DEFAULT_LANGUAGE);
+      setLocked(Boolean(state.locked));
+      setHostId(state.hostId);
+      setAllDoubts(state.doubts || {});
+    };
+
+    const join = (socket) => {
+      socket.emit(ACTIONS.JOIN, { roomId, username }, (res) => {
+        if (res?.error) {
+          toast.error(res.error);
+          navigate('/');
+          return;
+        }
+        setMySocketId(socket.id);
+        setClients(res.clients);
+        applyRoomState(res.roomState);
+      });
+    };
 
     const init = async () => {
+      let socket;
       try {
-        socketRef.current = await initSocket();
-        
-        socketRef.current.on('connect', () => {
-          console.log('Socket connected');
-          const username = location.state?.username || 'Anonymous';
-          socketRef.current.emit(ACTIONS.JOIN, {
-            roomId,
-            username,
-          });
-          console.log('JOIN emitted with:', { roomId, username });
-        });
-
-        socketRef.current.on('connect_error', (err) => {
-          console.error('Connection error:', err);
-          toast.error('Socket connection failed');
-          navigate('/');
-        });
-
-        socketRef.current.on('connect_failed', (err) => {
-          console.error('Connection failed:', err);
-          toast.error('Socket connection failed');
-          navigate('/');
-        });
-
-        socketRef.current.on(ACTIONS.JOINED, ({ clients, username, socketId }) => {
-          console.log('JOINED event received:', { clients, username, socketId });
-          setClients(clients);
-          if (username !== location.state?.username) {
-            toast.success(`${username} joined the room`);
-          }
-        });
-
-        socketRef.current.on(ACTIONS.DOUBT, ({ doubts, username }) => {
-          console.log('DOUBT event received:', { doubts, username });
-          setAllDoubts(doubts);
-          toast.success(`${username} asked a doubt!`);
-        });
-
-        socketRef.current.on(ACTIONS.DISCONNECTED, ({ socketId, username }) => {
-          console.log('DISCONNECTED event received:', { socketId, username });
-          toast.success(`${username} left the room`);
-          setClients(prev => prev.filter(client => client.socketId !== socketId));
-        });
-
+        socket = await initSocket();
       } catch (err) {
-        console.error('Socket initialization error:', err);
-        toast.error('Failed to initialize editor');
+        toast.error('Could not connect to the collaboration server');
         navigate('/');
+        return;
       }
+      if (cancelled) {
+        disconnectSocket(socket);
+        return;
+      }
+      socketRef.current = socket;
+
+      socket.on(ACTIONS.JOINED, ({ clients: list, username: joinedName, socketId, hostId: host }) => {
+        setClients(list);
+        setHostId(host);
+        if (socketId !== socket.id) toast.success(`${joinedName} joined the room`);
+      });
+      socket.on(ACTIONS.DISCONNECTED, ({ username: leftName, clients: list, hostId: host, locked: isLocked }) => {
+        setClients(list);
+        setHostId(host);
+        setLocked(isLocked);
+        toast(`${leftName} left the room`);
+      });
+      socket.on(ACTIONS.SYNC_CODE, ({ code: remoteCode }) => setCode(remoteCode ?? ''));
+      socket.on(ACTIONS.LOCK_ACCESS, ({ locked: isLocked }) => {
+        setLocked(isLocked);
+        toast.success(`Editor ${isLocked ? 'locked by the host' : 'unlocked'}`);
+      });
+      socket.on(ACTIONS.LANGUAGE_CHANGE, ({ language: lang, username: by }) => {
+        setLanguage(lang);
+        toast(`${by} switched to ${LANGUAGES[lang]?.label || lang}`);
+      });
+      socket.on(ACTIONS.DOUBT, ({ doubts, username: askedBy }) => {
+        setAllDoubts(doubts);
+        toast.success(`${askedBy} asked a doubt!`);
+      });
+      // Rejoin automatically after a dropped connection.
+      socket.io.on('reconnect', () => join(socket));
+
+      join(socket);
     };
 
-    if (location.state?.username) {
-      init();
-    } else {
-      console.log('No username, redirecting');
-      navigate('/');
-    }
+    init();
 
     return () => {
+      cancelled = true;
       if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current.off(ACTIONS.JOINED);
-        socketRef.current.off(ACTIONS.DISCONNECTED);
-        socketRef.current.off(ACTIONS.DOUBT);
+        socketRef.current.io.off('reconnect');
+        disconnectSocket(socketRef.current);
+        socketRef.current = null;
       }
     };
-  }, [roomId, location.state, navigate]);
+  }, [roomId, username, navigate]);
 
-  // Debug useEffect to check layout
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const editorWrap = document.querySelector('.editorWrap');
-      const editorContainer = document.querySelector('.editor-container');
-      
-      if (editorWrap && editorContainer) {
-        console.log('EditorWrap dimensions:', editorWrap.offsetWidth, editorWrap.offsetHeight);
-        console.log('EditorContainer dimensions:', editorContainer.offsetWidth, editorContainer.offsetHeight);
-        clearInterval(interval);
-      } else {
-        console.log('Editor elements not found yet...');
-      }
-    }, 1000);
-    
-    return () => clearInterval(interval);
-  }, []);
+  const handleCodeChange = useCallback((value) => {
+    setCode(value);
+    socketRef.current?.emit(ACTIONS.CODE_CHANGE, { roomId, code: value });
+  }, [roomId]);
 
-  if (!location.state?.username) {
-    console.log('No location state.username, rendering Navigate');
+  if (!username) {
     return <Navigate to="/" />;
   }
 
@@ -145,107 +158,63 @@ function EditorPage() {
       toast.error('Doubt cannot be empty');
       return;
     }
-    socketRef.current?.emit(ACTIONS.DOUBT, {
-      roomId,
-      username: location.state.username,
-      doubt,
-    });
+    socketRef.current?.emit(ACTIONS.DOUBT, { roomId, doubt });
     setDoubt('');
   };
 
-  const lockAccess = () => {
-    const newAccess = !access;
-    setAccess(newAccess);
-    socketRef.current?.emit('lock_access', {
-      roomId,
-      access: newAccess,
-    });
+  const toggleLock = () => {
+    socketRef.current?.emit(ACTIONS.LOCK_ACCESS, { roomId, locked: !locked });
+  };
+
+  const changeLanguage = (e) => {
+    const lang = e.target.value;
+    setLanguage(lang);
+    socketRef.current?.emit(ACTIONS.LANGUAGE_CHANGE, { roomId, language: lang });
   };
 
   const leaveRoom = () => {
-    if (socketRef.current) {
-      socketRef.current.disconnect();
-    }
+    socketRef.current?.emit(ACTIONS.LEAVE);
     navigate('/');
     toast.success('You left the room');
   };
 
-  const downloadTxtFile = () => {
-    if (!liveCode) {
+  const downloadFile = () => {
+    if (!code) {
       toast.error('No code to download');
       return;
     }
+    const ext = LANGUAGES[language]?.extension || 'txt';
     const element = document.createElement('a');
-    const file = new Blob([liveCode], { type: 'text/plain' });
-    element.href = URL.createObjectURL(file);
-    element.download = 'code.txt';
+    element.href = URL.createObjectURL(new Blob([code], { type: 'text/plain' }));
+    element.download = `code.${ext}`;
     document.body.appendChild(element);
     element.click();
     document.body.removeChild(element);
+    URL.revokeObjectURL(element.href);
   };
 
   const runCode = async () => {
-    setTerminal(false);
     setEditorOpen(true);
-    setOutput('Loading...');
-
-    if (!liveCode.trim()) {
+    if (!code.trim()) {
       setOutput('Please write some code first');
-      setTerminal(true);
       return;
     }
-
+    setIsRunning(true);
     try {
-      const encodedCode = btoa(encodeURIComponent(liveCode));
-      const safeInput = input || '';
-      const encodedInput = btoa(encodeURIComponent(safeInput));
-
-      const options = {
-        method: 'POST',
-        url: 'https://judge0-ce.p.rapidapi.com/submissions',
-        params: { base64_encoded: 'true', fields: '*' },
-        headers: {
-          'content-type': 'application/json',
-          'X-RapidAPI-Key': process.env.REACT_APP_RAPID_API_KEY,
-          'X-RapidAPI-Host': 'judge0-ce.p.rapidapi.com'
-        },
-        data: {
-          language_id: Number(langCode),
-          source_code: encodedCode,
-          stdin: encodedInput
-        }
-      };
-
-      const response = await axios.request(options);
-      const result = await axios.get(
-        `https://judge0-ce.p.rapidapi.com/submissions/${response.data.token}`,
-        {
-          params: { base64_encoded: 'true', fields: '*' },
-          headers: {
-            'X-RapidAPI-Key': process.env.REACT_APP_RAPID_API_KEY,
-            'X-RapidAPI-Host': 'judge0-ce.p.rapidapi.com'
-          }
-        }
-      );
-
-      const outputText = result.data.stdout 
-        ? atob(result.data.stdout) 
-        : result.data.stderr
-          ? atob(result.data.stderr)
-          : result.data.status?.description || 'No output';
-
-      setOutput(outputText);
-      setIsWaitingForInput(outputText.includes('Enter your name:'));
-      setTerminal(true);
+      const { data } = await axios.post(`${BACKEND_URL}/api/run`, { language, code, stdin: input });
+      setOutput(formatRunResult(data));
     } catch (error) {
-      console.error('Execution error:', error);
-      setOutput('Error executing code');
-      setTerminal(true);
+      setOutput(`Error: ${error.response?.data?.error || error.message}`);
+    } finally {
+      setIsRunning(false);
     }
   };
 
+  const host = clients.find((c) => c.isHost);
+  const contributors = clients.filter((c) => !c.isHost);
+
   return (
-      <div className="mainWrap" style={{ gridTemplateColumns: menuOpen ? `${editorOpen ? '230px 1fr 0.4fr' : '230px 1fr'}` : `${editorOpen ? '0 1fr 0.4fr' : '0 1fr'}` }}>
+    <div className="mainWrap" style={{ gridTemplateColumns: `${menuOpen ? '230px' : '0'} 1fr${editorOpen ? ' 0.4fr' : ''}` }}>
       <div className="aside" style={{ position: 'relative' }}>
         <div className="menu-options" style={{ left: menuOpen ? '230px' : '0px' }} onClick={() => setMenuOpen(!menuOpen)}>
           <AiOutlineMenu />
@@ -253,28 +222,30 @@ function EditorPage() {
         <div className="asideInner">
           <div className="logo">
             <h2 className="logo_design">
-              <img src={bglogo} alt="" style={{ width: '220px' }} />
+              <img src={bglogo} alt="CodeTogether" style={{ width: '220px' }} />
             </h2>
           </div>
-          <h3>Developer</h3>
+          <h3>Host</h3>
           <div className="clientsList">
-            {clients.length !== 0 && <Client key={clients[0].socketId} username={clients[0].username} />}
+            {host && <Client username={host.username} isSelf={host.socketId === mySocketId} />}
           </div>
           <h3>Contributors</h3>
           <div className="clientsList">
-            {clients.map((item, index) => index !== 0 && <Client key={item.socketId} username={item.username} />)}
+            {contributors.map((item) => (
+              <Client key={item.socketId} username={item.username} isSelf={item.socketId === mySocketId} />
+            ))}
           </div>
         </div>
-        <select 
-          className="btn copyBtn" 
-          value={langCode} 
-          onChange={(e) => setLangCode(e.target.value)}
+        <select
+          className="btn copyBtn"
+          value={language}
+          onChange={changeLanguage}
+          disabled={readOnly}
           style={{ marginBottom: '10px', outline: 'none' }}
         >
-          <option value="52">C++</option>
-          <option value="49">C</option>
-          <option value="63">JavaScript</option>
-          <option value="92">Python</option>
+          {Object.entries(LANGUAGES).map(([key, lang]) => (
+            <option key={key} value={key}>{lang.label}</option>
+          ))}
         </select>
         <button className="btn copyBtn" onClick={copyRoomId}>
           Copy ROOM ID
@@ -283,91 +254,49 @@ function EditorPage() {
           Leave
         </button>
       </div>
-      
-      <div 
-  className="editorWrap" 
-  style={{ 
-    backgroundColor: '#fff', 
-    height: '100vh',
-    flex: 1,
-    overflow: 'hidden',
-    position: 'relative',
-    display: 'flex',
-    flexDirection: 'column'
-  }}
->
-        <Editor 
-          socketRef={socketRef} 
-          id={roomId} 
-          setLiveCode={setLiveCode} 
-          access={access} 
-          editorRef={editorRef}
-        />
+
+      <div className="editorWrap">
+        {readOnly && <div className="lockBanner">The host has locked the editor. You can read and run the code.</div>}
+        <Editor code={code} onChange={handleCodeChange} readOnly={readOnly} language={language} />
       </div>
-      
+
       {editorOpen && (
-        <div 
-          className="terminal" 
-          style={{ 
-            backgroundColor: '#000', 
-            color: '#fff', 
-            height: '10%', 
-            overflow: 'auto' 
-          }}
-        >
-          <Terminal 
-            output={output} 
-            terminal={terminal} 
-            setEditorOpen={setEditorOpen} 
-            setInput={setInput} 
-            input={input} 
-            runCode={runCode} 
-            isWaitingForInput={isWaitingForInput} 
+        <div className="terminal">
+          <Terminal
+            output={output}
+            isRunning={isRunning}
+            setEditorOpen={setEditorOpen}
+            setInput={setInput}
+            input={input}
+            runCode={runCode}
           />
         </div>
       )}
-      
-      {clients[0]?.username === location.state?.username && (
-        <button 
-          className="btn doubtBtn" 
-          style={{ right: '300px', position: 'absolute', bottom: '20px', zIndex: 100 }} 
-          onClick={lockAccess}
-        >
-          {access ? 'Lock' : 'Unlock'} Editor
+
+      <div className="editorActions">
+        <button className="btn doubtBtn" onClick={runCode} disabled={isRunning}>
+          {isRunning ? 'Running...' : 'Run Code'}
         </button>
-      )}
-      
-      <button 
-        className="btn doubtBtn" 
-        style={{ right: '443px', position: 'absolute', bottom: '20px', zIndex: 100 }} 
-        onClick={runCode}
-      >
-        Run Code
-      </button>
-      
-      <button 
-        className="btn doubtBtn" 
-        style={{ right: '140px', position: 'absolute', bottom: '20px', zIndex: 100 }} 
-        onClick={downloadTxtFile}
-      >
-        Download Code
-      </button>
-      
-      <button 
-        className="btn doubtBtn" 
-        style={{ right: '20px', position: 'absolute', bottom: '20px', zIndex: 100 }} 
-        onClick={() => setChatShown(true)}
-      >
-        Ask a doubt?
-      </button>
-      
+        {isHost && (
+          <button className="btn doubtBtn" onClick={toggleLock}>
+            {locked ? 'Unlock' : 'Lock'} Editor
+          </button>
+        )}
+        <button className="btn doubtBtn" onClick={downloadFile}>
+          Download Code
+        </button>
+        <button className="btn doubtBtn" onClick={() => setChatShown(true)}>
+          Ask a doubt?
+        </button>
+      </div>
+
       {isChatShown && (
-        <DoubtSection 
-          status={setChatShown} 
-          setDoubt={setDoubt} 
-          doubt={doubt} 
-          askDoubt={askDoubt} 
-          allDoubts={allDoubts} 
+        <DoubtSection
+          status={setChatShown}
+          setDoubt={setDoubt}
+          doubt={doubt}
+          askDoubt={askDoubt}
+          allDoubts={allDoubts}
         />
       )}
     </div>
